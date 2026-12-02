@@ -34,10 +34,10 @@ and `urllib.parse`. The tests hold Python's own answers as data.
 
 ## Checks
 
+    export GOFLAGS=-tags=sqlite_fts5   # the archive's full-text index; internal/bridge/fts5.go refuses a build without it
     go vet -composites=false ./... && staticcheck ./... && go test ./...
 
-`GOFLAGS=-tags=sqlite_fts5` is required: the archive has a full-text index (`internal/bridge/fts5.go` refuses a build
-without it). Weft's verification runs this binary and the Python bridge against the same fake Microsoft, homeserver
+Weft's verification runs this binary and the Python bridge against the same fake Microsoft, homeserver
 and archive and compares every answer.
 
 ## License
