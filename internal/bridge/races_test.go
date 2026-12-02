@@ -693,12 +693,31 @@ func TestSeen(t *testing.T) {
 		t.Errorf("the look and the mark use the same access token: %v", rw.auth)
 	}
 
+	// the message and its note are one transaction: one rolled back leaves no note behind
+	tm.mu.Lock()
+	tx, err := tm.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT INTO messages (room, msg, event) VALUES (?, 'q2', '$q2')", parts); err != nil {
+		t.Fatal(err)
+	}
+	if err := tm.noteIncoming(tx, parts, "$q2", "q2", 4000, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	tm.mu.Unlock()
+	if v, _ := tm.kvGet("incoming:" + parts); strings.Contains(v, "$q2") || tm.msgKnown(parts, "q2") {
+		t.Errorf("a message whose write fails leaves no note of it behind: %s", v)
+	}
+
 	// a note that fails inside post(): the message's rows go too
 	exec(t, tm, "ALTER TABLE kv RENAME TO kv_away")
 	msg := py.Obj{{K: "id", V: "q3"}, {K: "createdDateTime", V: "2026-11-18T10:00:00Z"}, {K: "body", V: py.Obj{{K: "contentType", V: "text"}, {K: "content", V: "x"}}},
 		{K: "from", V: py.Obj{{K: "user", V: py.Obj{{K: "id", V: "ema"}, {K: "displayName", V: "Ema"}}}}}}
-	_, err := tm.post("k", parts, msg, false)
+	_, err = tm.post("k", parts, msg, false)
 	exec(t, tm, "ALTER TABLE kv_away RENAME TO kv")
+	_ = tm.kvSet("unrelated", "1") // any later write commits
 	if err == nil || tm.msgKnown(parts, "q3") {
 		t.Errorf("a note that fails in post() takes the message's rows back with it: %v", err)
 	}
