@@ -1,0 +1,45 @@
+# matrix-microsoft
+
+Outlook and Teams for [Weft](https://github.com/Gooder24/weft): one binary that signs Microsoft accounts in through
+Microsoft Graph, imports Outlook mail into Weft's archive and sends it, and bridges Teams chats into Matrix rooms. It
+replaces Weft's Python Microsoft bridge (`server/microsoft/bridge.py`) and keeps everything that bridge had: the same
+HTTP API, port, state files, appservice, ghosts and `teams.db`, so Weft and the stored logins do not notice the swap.
+
+## Commands
+
+    matrix-microsoft [serve]   the bridge: logins, Outlook import and sending, Teams rooms (127.0.0.1:$PORT, 29330)
+
+The environment is the Python bridge's: `ADMIN_MXID`, `HOMESERVER`, `STATE_DIR`, `PORT`, `REGISTRATION` (the Teams
+appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_FILE`, `ARCHIVE_MEDIA_DIR`; `GRAPH_URL`,
+`MS_LOGIN_URL` and the `*_SECONDS` timings are for tests.
+
+## What it does
+
+* **Sign-in:** on Microsoft's page through Microsoft Graph Command Line Tools, or an Entra app of your own in
+  `STATE_DIR/microsoft-client.json`; you paste the `http://localhost` address it goes back to. A login keeps the app it
+  was made with. A work sign-in asks at once for every feature left on (`STATE_DIR/features.json`); where users may not
+  consent, `GET …/consent` gives the admin link for the whole organization.
+* **Outlook:** all mail read-only into the archive (`archive:outlook:…`, new mail every 30 s), sending through Graph,
+  files up to 3 MiB inline and larger ones through upload sessions.
+* **Teams:** one-to-one, group and meeting chats as rooms of the appservice (ghosts `@teams_<Entra id>`, polled every
+  20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
+  and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.
+  Older history pages through `GET /history` for Weft's archive.
+
+## Behaving like Python
+
+`internal/py` carries the pieces of Python the bridge's behaviour depended on: JSON with Python's key order and
+spacing, `re` patterns translated to a backtracking engine with Python's Unicode classes, `str.lower`, `html.unescape`
+and `urllib.parse`. The tests hold Python's own answers as data.
+
+## Checks
+
+    go vet -composites=false ./... && staticcheck ./... && go test ./...
+
+`GOFLAGS=-tags=sqlite_fts5` is required: the archive has a full-text index (`internal/bridge/fts5.go` refuses a build
+without it). Weft's verification runs this binary and the Python bridge against the same fake Microsoft, homeserver
+and archive and compares every answer.
+
+## License
+
+AGPL-3.0, like Weft.

@@ -1,0 +1,30 @@
+name: Go
+
+on: [push, pull_request]
+
+env:
+  GOTOOLCHAIN: local
+  # archive.db has a full-text index (fts5): see internal/bridge/fts5.go
+  GOFLAGS: -tags=sqlite_fts5
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Install tools
+        run: |
+          go install golang.org/x/tools/cmd/goimports@latest
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Formatting
+        run: test -z "$(goimports -l -local github.com/Gooder24/matrix-microsoft .)"
+      # py.Obj{{"key", value}} is the house style for Python-ordered JSON objects
+      - run: go vet -composites=false ./...
+      - run: staticcheck ./...
+      - run: go build ./...
+      - run: go test ./...
