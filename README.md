@@ -20,7 +20,9 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   was made with. A work sign-in asks at once for every feature left on (`STATE_DIR/features.json`); where users may not
   consent, `GET …/consent` gives the admin link for the whole organization.
 * **Outlook:** all mail read-only into the archive (`archive:outlook:…`, new mail every 30 s), sending through Graph,
-  files up to 3 MiB inline and larger ones through upload sessions.
+  files up to 3 MiB inline and larger ones through upload sessions. `POST /outlook/_matrix/provision/v3/trash`
+  `{"ids": [archive ids]}` moves named mails to Deleted Items (Weft's connectors ask for it once a mail is in one of
+  their chats). Codes and sign-in links in Outlook mail are shown by matrix-gmail, which reads them from the archive.
 * **Teams:** one-to-one, group and meeting chats as rooms of the appservice (ghosts `@teams_<Entra id>`, polled every
   20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
   and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.
