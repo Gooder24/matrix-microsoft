@@ -22,6 +22,8 @@ import (
 //	GET  /history?room=&cursor=&before_id=&before_ts= older Teams messages for the archive (its bridge token)
 //	/<outlook|teams>/_matrix/provision/v3/…         Weft's provisioning, for the server's admin only (route);
 //	                                                outlook/…/trash {"ids": [archive ids]} moves mails to Deleted Items
+//	                                                outlook/…/unsubscribe/headers {"id": archive id}: its sender's
+//	                                                List-Unsubscribe(-Post), read only, and the login to send from
 
 var provision = py.MustCompile(`^/(outlook|teams)/_matrix/provision/v3(/.*)?$`, "")
 
@@ -332,6 +334,8 @@ func (b *Bridge) route(product, method string, parts []string, body py.Obj, args
 		return py.Obj{}, nil
 	case post && is(parts, "trash") && product == "outlook":
 		return b.trash(body)
+	case post && is(parts, "unsubscribe", "headers") && product == "outlook":
+		return b.unsubscribeHeaders(body)
 	case get && is(parts, "consent"):
 		return b.consentReport(product), nil
 	case post && is(parts, "features"):
