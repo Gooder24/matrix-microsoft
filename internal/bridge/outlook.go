@@ -546,7 +546,8 @@ func (b *Bridge) openArchive() (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS outlook_import (account TEXT PRIMARY KEY, oldest INTEGER, newest INTEGER, done INTEGER NOT NULL DEFAULT 0)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS outlook_import (account TEXT PRIMARY KEY, oldest INTEGER, newest INTEGER, done INTEGER NOT NULL DEFAULT 0);" +
+		"CREATE TABLE IF NOT EXISTS mail_gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL)"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -557,6 +558,7 @@ func (b *Bridge) openArchive() (*sql.DB, error) {
 // remains.
 func (b *Bridge) mailLoop() {
 	var db *sql.DB
+	swept := map[string]*goneState{}
 	for {
 		pending := false
 		func() {
@@ -575,6 +577,13 @@ func (b *Bridge) mailLoop() {
 				}
 				more, err := b.importBatch(key, creds, db)
 				pending = more || pending
+				if st := swept[key]; err == nil && (st == nil || time.Since(st.at) >= goneEvery) {
+					if st == nil {
+						st = &goneState{}
+						swept[key] = st
+					}
+					err = b.sweepGone(key, creds, db, st)
+				}
 				var ae *ApiError
 				var ge *GraphError
 				var th *Throttled
