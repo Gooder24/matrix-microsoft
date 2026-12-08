@@ -33,7 +33,8 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB) error {
 			got, err := b.accounts.GraphObj("outlook", key, "GET", url, call{headers: immutable})
 			var ge *GraphError
 			if errors.As(err, &ge) && (ge.Status == 404 || ge.Status == 403) {
-				url = "" // a mailbox without that folder, or one Graph does not show
+				b.log("outlook gone: no folder", folder, ge.Status) // a mailbox without it, or one Graph does not show
+				url = ""
 				break
 			}
 			if err != nil {
