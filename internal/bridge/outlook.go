@@ -547,7 +547,10 @@ func (b *Bridge) openArchive() (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS outlook_import (account TEXT PRIMARY KEY, oldest INTEGER, newest INTEGER, done INTEGER NOT NULL DEFAULT 0);" +
-		"CREATE TABLE IF NOT EXISTS mail_gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL)"); err != nil {
+		"CREATE TABLE IF NOT EXISTS mail_gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL);" +
+		"CREATE TABLE IF NOT EXISTS outlook_gone (id TEXT PRIMARY KEY, purged INTEGER NOT NULL DEFAULT 0);" +
+		// what the first sweeps marked before outlook_gone kept it
+		"INSERT OR IGNORE INTO outlook_gone SELECT id, 0 FROM mail_gone WHERE id LIKE 'outlook:%'"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -558,7 +561,7 @@ func (b *Bridge) openArchive() (*sql.DB, error) {
 // remains.
 func (b *Bridge) mailLoop() {
 	var db *sql.DB
-	swept := map[string]*goneState{}
+	swept := map[string]time.Time{} // when each login's mail was last swept for gone mail
 	for {
 		pending := false
 		func() {
@@ -577,12 +580,9 @@ func (b *Bridge) mailLoop() {
 				}
 				more, err := b.importBatch(key, creds, db)
 				pending = more || pending
-				if st := swept[key]; err == nil && (st == nil || time.Since(st.at) >= goneEvery) {
-					if st == nil {
-						st = &goneState{}
-						swept[key] = st
-					}
-					err = b.sweepGone(key, creds, db, st)
+				if err == nil && time.Since(swept[key]) >= goneEvery {
+					swept[key] = time.Now() // a failed sweep waits like a done one
+					err = b.sweepGone(key, creds, db)
 				}
 				var ae *ApiError
 				var ge *GraphError

@@ -8,30 +8,23 @@ import (
 	"github.com/Gooder24/matrix-microsoft/internal/py"
 )
 
-// Mail Karchi deleted in Outlook itself (moved to Deleted Items, or Junk) stays in the archive, but Weft's lists
-// leave it out: the sweep writes its archive id into mail_gone, which the archive's chat list skips (search keeps it).
-// A mail that leaves those folders since the last sweep is looked up once: back in the mailbox it leaves mail_gone,
-// deleted for good it stays there.
+// Mail Karchi deleted in Outlook itself (in Deleted Items or Junk, or deleted for good: Shift+Delete and an emptied
+// Deleted Items keep it in Recoverable Items for a while) stays in the archive, but Weft's lists leave it out: the
+// sweep writes its archive id into mail_gone, which the archive's chat list skips (search keeps it). outlook_gone
+// remembers what the sweep marked, so a mail that is in none of those folders any more is looked up once, also
+// after a restart: back in the mailbox it leaves both tables, not found anywhere it stays gone (purged).
 
 // goneFolders are the folders whose mail is no longer in the mailbox for Weft.
-var goneFolders = []string{"deleteditems", "junkemail"}
+var goneFolders = []string{"deleteditems", "junkemail", "recoverableitemsdeletions"}
 
 const (
 	goneEvery = 10 * time.Minute
 	gonePages = 50 // pages of 1000 ids per folder
-	goneLooks = 50 // mails that left the folders looked up in one sweep
+	goneLooks = 50 // mails that left the folders looked up in one sweep; the rest wait for the next
 )
 
-// goneState is what the sweeps of one login remember between them: when it last ran, and which hashes were then in
-// the folders.
-type goneState struct {
-	at   time.Time
-	prev map[string]bool
-}
-
-// sweepGone marks the login's mail in Deleted Items and Junk gone, and takes back what came out of them.
-func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB, st *goneState) error {
-	st.at = time.Now() // a failed sweep waits like a done one
+// sweepGone marks the login's mail in those folders gone, and takes back what came out of them into the mailbox.
+func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB) error {
 	prefix := "outlook:" + short(py.Lower(py.Str(creds.Get("email"))), 20) + ":"
 	now, whole := map[string]bool{}, true
 	for _, folder := range goneFolders {
@@ -39,8 +32,8 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB, st *goneState) 
 		for page := 0; url != "" && page < gonePages; page++ {
 			got, err := b.accounts.GraphObj("outlook", key, "GET", url, call{headers: immutable})
 			var ge *GraphError
-			if errors.As(err, &ge) && ge.Status == 404 {
-				url = "" // a mailbox without that folder
+			if errors.As(err, &ge) && (ge.Status == 404 || ge.Status == 403) {
+				url = "" // a mailbox without that folder, or one Graph does not show
 				break
 			}
 			if err != nil {
@@ -61,8 +54,12 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB, st *goneState) 
 		return err
 	}
 	for hash := range now {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO mail_gone SELECT ?, ? WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)",
-			prefix+hash, stamp, prefix+hash); err != nil {
+		id := prefix + hash
+		if _, err := tx.Exec("INSERT OR IGNORE INTO mail_gone SELECT ?, ? WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)", id, stamp, id); err == nil {
+			_, err = tx.Exec("INSERT INTO outlook_gone SELECT ?, 0 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?) "+
+				"ON CONFLICT(id) DO UPDATE SET purged = 0", id, id)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -71,32 +68,51 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB, st *goneState) 
 		return err
 	}
 	if !whole {
-		return nil // a mail past the pages read may still be there: nothing is taken back this time
+		return nil // a mail past the pages read may still be there: nothing is looked up this time
 	}
-	looks := 0
-	for hash := range st.prev {
-		if now[hash] || looks == goneLooks {
-			continue
+	// What the sweep marked and is in none of the folders now: back in the mailbox, or deleted for good.
+	rows, err := db.Query("SELECT g.id, m.ts FROM outlook_gone g JOIN messages m ON m.id = g.id WHERE g.purged = 0 AND g.id > ? AND g.id < ?",
+		prefix, prefix+"~")
+	if err != nil {
+		return err
+	}
+	type left struct {
+		id string
+		ts int64
+	}
+	var out []left
+	for rows.Next() {
+		var l left
+		if err := rows.Scan(&l.id, &l.ts); err != nil {
+			rows.Close()
+			return err
 		}
-		looks++
-		var ts int64
-		err := db.QueryRow("SELECT m.ts FROM mail_gone g JOIN messages m ON m.id = g.id WHERE g.id = ?", prefix+hash).Scan(&ts)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+		if !now[l.id[len(prefix):]] {
+			out = append(out, l)
 		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i, l := range out {
+		if i == goneLooks {
+			break
+		}
+		id, err := b.findMail(key, l.id[len(prefix):], l.ts)
 		if err != nil {
 			return err
 		}
-		id, err := b.findMail(key, hash, ts)
-		if err != nil {
-			return err
-		}
-		if id != "" { // back in the mailbox (findMail reads every folder, and it is in neither of these now)
-			if _, err := db.Exec("DELETE FROM mail_gone WHERE id = ?", prefix+hash); err != nil {
+		if id != "" { // findMail reads every folder, and it is in none of the gone ones now: back in the mailbox
+			if _, err := db.Exec("DELETE FROM mail_gone WHERE id = ?", l.id); err == nil {
+				_, err = db.Exec("DELETE FROM outlook_gone WHERE id = ?", l.id)
+			}
+			if err != nil {
 				return err
 			}
+		} else if _, err := db.Exec("UPDATE outlook_gone SET purged = 1 WHERE id = ?", l.id); err != nil {
+			return err
 		}
 	}
-	st.prev = now
 	return nil
 }

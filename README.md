@@ -19,8 +19,9 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   `STATE_DIR/microsoft-client.json`; you paste the `http://localhost` address it goes back to. A login keeps the app it
   was made with. A work sign-in asks at once for every feature left on (`STATE_DIR/features.json`); where users may not
   consent, `GET …/consent` gives the admin link for the whole organization.
-* **Outlook:** all mail read-only into the archive (`archive:outlook:…`, new mail every 30 s; what is in Deleted Items
-  or Junk goes into the archive's `mail_gone` every 10 minutes, so Weft's lists leave it out), sending through Graph,
+* **Outlook:** all mail read-only into the archive (`archive:outlook:…`, new mail every 30 s; what is in Deleted Items,
+  Junk or Recoverable Items goes into the archive's `mail_gone` every 10 minutes, so Weft's lists leave it out, and
+  comes back once it is in the mailbox again; `outlook_gone` keeps what the sweep marked), sending through Graph,
   files up to 3 MiB inline and larger ones through upload sessions. `POST /outlook/_matrix/provision/v3/trash`
   `{"ids": [archive ids]}` moves named mails to Deleted Items (Weft's connectors ask for it once a mail is in one of
   their chats). Codes and sign-in links in Outlook mail are shown by matrix-gmail, which reads them from the archive.
