@@ -29,6 +29,10 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
   and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.
   Older history pages through `GET /history` for Weft's archive.
+* **Calendar** (Outlook and Teams share it): `GET …/calendar?from=&to=` reads every calendar of each account live, also
+  those shared with it, a series as its occurrences; `POST …/calendar` creates, changes and deletes events and answers
+  invitations. Nothing is stored. It needs `Calendars.ReadWrite` (and `.Shared` for the shared ones); without consent the
+  account says so with the admin's link and is read by itself once it has it.
 
 ## Behaving like Python
 

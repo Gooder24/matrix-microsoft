@@ -25,6 +25,7 @@ type Bridge struct {
 
 	featuresMu sync.Mutex
 	mailWake   chan struct{}
+	calendar   calendarTokens
 	logMu      sync.Mutex
 }
 

@@ -24,6 +24,7 @@ import (
 //	                                                outlook/…/trash {"ids": [archive ids]} moves mails to Deleted Items
 //	                                                outlook/…/unsubscribe/headers {"id": archive id}: its sender's
 //	                                                List-Unsubscribe(-Post), read only, and the login to send from
+//	                                                …/calendar: Outlook and Teams' calendar, read and changed (calendar.go)
 
 var provision = py.MustCompile(`^/(outlook|teams)/_matrix/provision/v3(/.*)?$`, "")
 
@@ -343,6 +344,10 @@ func (b *Bridge) route(product, method string, parts []string, body py.Obj, args
 			return nil, err
 		}
 		return py.Obj{{K: "choices", V: b.choicesView()}}, nil
+	case get && is(parts, "calendar"):
+		return b.calendars(args)
+	case post && is(parts, "calendar"):
+		return b.calendarOp(body)
 	case post && is(parts, "meeting", "*") && teams:
 		account, err := b.teams.loginFor(parts[1])
 		if err != nil {
