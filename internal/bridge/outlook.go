@@ -254,6 +254,11 @@ func (b *Bridge) sendMail(key string, body py.Obj, token string) error {
 		}
 		return err
 	}()
+	return sendError(err)
+}
+
+// sendError says in Slovak why Graph did not send a mail.
+func sendError(err error) error {
 	var ge *GraphError
 	var th *Throttled
 	switch {

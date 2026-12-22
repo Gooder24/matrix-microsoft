@@ -24,7 +24,7 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   comes back once it is in the mailbox again; `outlook_gone` keeps what the sweep marked), sending through Graph,
   files up to 3 MiB inline and larger ones through upload sessions. `POST /outlook/_matrix/provision/v3/trash`
   `{"ids": [archive ids]}` moves named mails to Deleted Items (Weft's connectors ask for it once a mail is in one of
-  their chats). Codes and sign-in links in Outlook mail are shown by matrix-gmail, which reads them from the archive.
+  their chats), `POST …/forward` `{"id": archive id, "to": addresses}` sends one on as Outlook's Forward does. Codes and sign-in links in Outlook mail are shown by matrix-gmail, which reads them from the archive.
 * **Teams:** one-to-one, group and meeting chats as rooms of the appservice (ghosts `@teams_<Entra id>`, polled every
   20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
   and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.

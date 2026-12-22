@@ -106,33 +106,9 @@ func (b *Bridge) unsubscribeHeaders(body py.Obj) (py.Obj, error) {
 	if !trashID.MatchString(id) {
 		return nil, apiErr(400, "SK.KARCHI.INVALID_INPUT", "")
 	}
-	gone := apiErr(404, "SK.KARCHI.NOT_FOUND", "Outlook tento mail už nemá.")
-	key := ""
-	for _, k := range b.accounts.Usable("outlook") {
-		if c := b.accounts.Get("outlook", k); c != nil && "outlook:"+short(py.Lower(py.Str(c.Get("email"))), 20)+":" == id[:len("outlook:")+21] {
-			key = k
-		}
-	}
-	if key == "" {
-		return nil, apiErr(404, "SK.KARCHI.NO_LOGIN", "Tento účet tu už nie je.")
-	}
-	db, err := sql.Open("sqlite3", "file:"+b.cfg.ArchiveDB+"?mode=ro&_busy_timeout=10000")
+	key, graphID, err := b.mailOf(id)
 	if err != nil {
 		return nil, err
-	}
-	defer db.Close()
-	var ts int64
-	if err := db.QueryRow("SELECT ts FROM messages WHERE id = ?", id).Scan(&ts); errors.Is(err, sql.ErrNoRows) {
-		return nil, gone
-	} else if err != nil {
-		return nil, err
-	}
-	graphID, err := b.findMail(key, id[len(id)-32:], ts)
-	if err != nil {
-		return nil, err
-	}
-	if graphID == "" {
-		return nil, gone
 	}
 	msg, err := b.accounts.GraphObj("outlook", key, "GET", "/me/messages/"+q(graphID)+"?$select=internetMessageHeaders", call{headers: immutable})
 	if err != nil {
@@ -149,4 +125,67 @@ func (b *Bridge) unsubscribeHeaders(body py.Obj) (py.Obj, error) {
 		}
 	}
 	return py.Obj{{K: "login", V: key}, {K: "unsubscribe", V: strings.Join(list, ", ")}, {K: "post", V: strings.Join(post, ", ")}}, nil
+}
+
+// mailOf is the login and Graph's id of the mail an archive id (checked against trashID) names; a 404 when the account
+// or the mail is gone.
+func (b *Bridge) mailOf(id string) (key, graphID string, err error) {
+	gone := apiErr(404, "SK.KARCHI.NOT_FOUND", "Outlook tento mail už nemá.")
+	for _, k := range b.accounts.Usable("outlook") {
+		if c := b.accounts.Get("outlook", k); c != nil && "outlook:"+short(py.Lower(py.Str(c.Get("email"))), 20)+":" == id[:len("outlook:")+21] {
+			key = k
+		}
+	}
+	if key == "" {
+		return "", "", apiErr(404, "SK.KARCHI.NO_LOGIN", "Tento účet tu už nie je.")
+	}
+	db, err := sql.Open("sqlite3", "file:"+b.cfg.ArchiveDB+"?mode=ro&_busy_timeout=10000")
+	if err != nil {
+		return "", "", err
+	}
+	defer db.Close()
+	var ts int64
+	if err := db.QueryRow("SELECT ts FROM messages WHERE id = ?", id).Scan(&ts); errors.Is(err, sql.ErrNoRows) {
+		return "", "", gone
+	} else if err != nil {
+		return "", "", err
+	}
+	graphID, err = b.findMail(key, id[len(id)-32:], ts)
+	if err == nil && graphID == "" {
+		err = gone
+	}
+	return key, graphID, err
+}
+
+// forward sends one mail, named by its archive id, on to other addresses from the account it came to, as Outlook's own
+// Forward does (its text, pictures and files whole). Weft's automatic forwarding (its connector host) asks for it.
+func (b *Bridge) forward(body py.Obj) (py.Obj, error) {
+	id, _ := body.Get("id").(string)
+	if !trashID.MatchString(id) {
+		return nil, apiErr(400, "SK.KARCHI.INVALID_INPUT", "")
+	}
+	to, err := recipients(body.Get("to"))
+	if err != nil {
+		return nil, err
+	}
+	if len(to) == 0 {
+		return nil, invalid("Napíš, komu mail ide.")
+	}
+	key, graphID, err := b.mailOf(id)
+	if err != nil {
+		return nil, err
+	}
+	_, err = b.accounts.GraphObj("outlook", key, "POST", "/me/messages/"+q(graphID)+"/forward",
+		call{headers: immutable, body: py.Obj{{K: "comment", V: ""}, {K: "toRecipients", V: to}}})
+	var ae *ApiError
+	var ge *GraphError
+	var th *Throttled
+	switch {
+	case err == nil:
+		return py.Obj{}, nil
+	case errors.As(err, &ae) && ae.Errcode != "SK.KARCHI.UNREACHABLE", errors.As(err, &ge), errors.As(err, &th):
+		return nil, sendError(err)
+	}
+	b.log("outlook: a forward got no answer: " + kindOf(err)) // it may have gone, so nobody may send it again
+	return nil, apiErr(504, "SK.KARCHI.MAYBE_SENT", "Outlook neodpovedal, nevedno, či mail odišiel.")
 }
