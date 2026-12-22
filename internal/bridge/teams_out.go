@@ -133,28 +133,9 @@ func (t *Teams) msgOf(room, event string) string {
 // uploadDrive puts a file into Karchi's OneDrive (Microsoft Teams Chat Files, as Teams does), readable by the chat's
 // people.
 func (t *Teams) uploadDrive(account, chat, name string, data []byte) (py.Obj, error) {
-	path := "/me/drive/root:/" + q("Microsoft Teams Chat Files") + "/" + q(name)
-	var item py.Obj
-	if len(data) <= 4*1024*1024 {
-		got, err := t.graph(account, "PUT", path+":/content?@microsoft.graph.conflictBehavior=rename", call{data: data,
-			headers: map[string]string{"Content-Type": "application/octet-stream"}, timeout: 180})
-		if err != nil {
-			return nil, err
-		}
-		item = got
-	} else {
-		session, err := t.graph(account, "POST", path+":/createUploadSession", call{body: py.Obj{{K: "item", V: py.Obj{{K: "@microsoft.graph.conflictBehavior", V: "rename"}}}}})
-		if err != nil {
-			return nil, err
-		}
-		if !session.Has("uploadUrl") {
-			return nil, &PyError{"KeyError", "'uploadUrl'"}
-		}
-		got, err := t.b.uploadInSession(py.Str(session.Get("uploadUrl")), data)
-		if err != nil {
-			return nil, err
-		}
-		item = py.Dict(got)
+	item, err := t.putFile(account, "/me/drive/root:/"+q("Microsoft Teams Chat Files")+"/"+q(name), data)
+	if err != nil {
+		return nil, err
 	}
 	members, err := t.membersOf(account, chat)
 	if err != nil {
@@ -178,6 +159,26 @@ func (t *Teams) uploadDrive(account, chat, name string, data []byte) (py.Obj, er
 	return item, nil
 }
 
+// putFile writes a file to a path of a drive, under another name when that one is taken.
+func (t *Teams) putFile(account, path string, data []byte) (py.Obj, error) {
+	if len(data) <= 4*1024*1024 {
+		return t.graph(account, "PUT", path+":/content?@microsoft.graph.conflictBehavior=rename", call{data: data,
+			headers: map[string]string{"Content-Type": "application/octet-stream"}, timeout: 180})
+	}
+	session, err := t.graph(account, "POST", path+":/createUploadSession", call{body: py.Obj{{K: "item", V: py.Obj{{K: "@microsoft.graph.conflictBehavior", V: "rename"}}}}})
+	if err != nil {
+		return nil, err
+	}
+	if !session.Has("uploadUrl") {
+		return nil, &PyError{"KeyError", "'uploadUrl'"}
+	}
+	got, err := t.b.uploadInSession(py.Str(session.Get("uploadUrl")), data)
+	if err != nil {
+		return nil, err
+	}
+	return py.Dict(got), nil
+}
+
 var textTypes = map[string]bool{"m.text": true, "m.notice": true, "m.emote": true}
 var fileTypes = map[string]bool{"m.image": true, "m.file": true, "m.video": true, "m.audio": true}
 
@@ -189,6 +190,7 @@ func (t *Teams) sendMessage(account, chat, room string, event py.Obj) error {
 		text = quotedLines.SubStr(py.Or(content.Get("body")), "")
 	}
 	markup, mentions := t.markup(content, text)
+	team, channelID, channel := channelOf(chat)
 	var attachments, hosted []any
 	if fileTypes[msgtype] {
 		name := py.Or(content.Get("filename"))
@@ -218,7 +220,11 @@ func (t *Teams) sendMessage(account, chat, room string, event py.Obj) error {
 			hosted = append(hosted, py.Obj{{K: "@microsoft.graph.temporaryId", V: "1"}, {K: "contentBytes", V: base64.StdEncoding.EncodeToString(data)}, {K: "contentType", V: kind}})
 			markup += `<img src="../hostedContents/1/$value" alt="obrázok">`
 		} else {
-			item, err := t.uploadDrive(account, chat, name, data)
+			upload := t.uploadDrive
+			if channel {
+				upload = t.uploadToChannel
+			}
+			item, err := upload(account, chat, name, data)
 			if err != nil {
 				return err
 			}
@@ -256,6 +262,14 @@ func (t *Teams) sendMessage(account, chat, room string, event py.Obj) error {
 	if len(hosted) > 0 {
 		body = append(body, py.KV{K: "hostedContents", V: hosted})
 	}
+	to, root := "/chats/"+q(chat)+"/messages", ""
+	if channel {
+		to = channelPath(team, channelID) + "/messages"
+		if quoted != "" { // under the post, which is what is answered there
+			root, quoted = t.rootOf(room, quoted), ""
+			to += "/" + q(root) + "/replies"
+		}
+	}
 	if quoted != "" {
 		original, err := t.graph(account, "GET", "/chats/"+q(chat)+"/messages/"+q(quoted), call{})
 		if err != nil {
@@ -268,12 +282,15 @@ func (t *Teams) sendMessage(account, chat, room string, event py.Obj) error {
 		inner = inner.Set("content", `<attachment id="`+quoted+`"></attachment>`+markup)
 		body = body.Set("body", inner)
 	}
-	sent, err := t.graph(account, "POST", "/chats/"+q(chat)+"/messages", call{body: body})
+	sent, err := t.graph(account, "POST", to, call{body: body})
 	if err != nil {
 		return err
 	}
 	if !sent.Has("id") {
 		return &PyError{"KeyError", "'id'"}
+	}
+	if err := t.noteRoot(room, py.Str(sent.Get("id")), root); err != nil {
+		return err
 	}
 	id := py.Str(event.Get("event_id"))
 	t.mu.Lock()
@@ -310,6 +327,9 @@ func (t *Teams) sendEdit(account, chat, room string, event py.Obj) error {
 	if target == "" {
 		return apiErr(404, "SK.KARCHI.UNKNOWN", "Teams túto správu nepozná")
 	}
+	if _, _, channel := channelOf(chat); channel {
+		return apiErr(403, "SK.KARCHI.UNKNOWN", inTeamsOnly)
+	}
 	newContent := py.Dict(content.Get("m.new_content"))
 	markup, mentions := t.markup(newContent, py.Or(newContent.Get("body")))
 	body := py.Obj{{K: "body", V: py.Obj{{K: "contentType", V: "html"}, {K: "content", V: markup}}}}
@@ -336,7 +356,7 @@ func (t *Teams) sendReaction(account, chat, room string, event py.Obj) error {
 	if target == "" || key == "" {
 		return apiErr(404, "SK.KARCHI.UNKNOWN", "Teams túto správu nepozná")
 	}
-	if _, err := t.graph(account, "POST", "/chats/"+q(chat)+"/messages/"+q(target)+"/setReaction", call{body: py.Obj{{K: "reactionType", V: teamsReaction(key)}}}); err != nil {
+	if _, err := t.graph(account, "POST", t.messageURL(room, chat, target)+"/setReaction", call{body: py.Obj{{K: "reactionType", V: teamsReaction(key)}}}); err != nil {
 		return err
 	}
 	t.mu.Lock()
@@ -355,7 +375,7 @@ func (t *Teams) sendRedaction(account, chat, room string, event py.Obj) error {
 	err := t.db.QueryRow("SELECT msg, kind FROM reactions WHERE room = ? AND event = ? AND user = ?", room, redacts, t.me(account)).Scan(&msg, &kind)
 	t.mu.Unlock()
 	if err == nil {
-		if _, err := t.graph(account, "POST", "/chats/"+q(chat)+"/messages/"+q(msg)+"/unsetReaction", call{body: py.Obj{{K: "reactionType", V: teamsReaction(kind)}}}); err != nil {
+		if _, err := t.graph(account, "POST", t.messageURL(room, chat, msg)+"/unsetReaction", call{body: py.Obj{{K: "reactionType", V: teamsReaction(kind)}}}); err != nil {
 			return err
 		}
 		t.mu.Lock()
@@ -366,6 +386,9 @@ func (t *Teams) sendRedaction(account, chat, room string, event py.Obj) error {
 	target := t.msgOf(room, redacts)
 	if target == "" {
 		return nil // a notice or something Teams never had
+	}
+	if _, _, channel := channelOf(chat); channel {
+		return apiErr(403, "SK.KARCHI.UNKNOWN", inTeamsOnly)
 	}
 	me := t.me(account)
 	if _, err := t.graph(account, "POST", "/users/"+q(me)+"/chats/"+q(chat)+"/messages/"+q(target)+"/softDelete", call{}); err != nil {
@@ -541,5 +564,5 @@ func (t *Teams) round(last map[string]float64) error {
 			return err
 		}
 	}
-	return nil
+	return t.lookAtChannels()
 }

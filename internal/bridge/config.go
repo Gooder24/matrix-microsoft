@@ -18,7 +18,7 @@ import (
 type Config struct {
 	Homeserver, Admin, ServerName, StateDir, ArchiveDB, ArchiveTokenFile, ArchiveMedia string
 	Graph, Login, Registration, DoublePuppet                                           string
-	Port                                                                               int
+	Port, ChannelSeconds                                                               int
 	HistoryGap, ReadGap, ReadPace                                                      float64
 	PollSeconds, MailSeconds, CheckSeconds, RetrySeconds, FirstDays, AdoptRetry        int
 }
@@ -90,7 +90,7 @@ func Load() (*Config, error) {
 		def  int
 	}{{&c.PollSeconds, "POLL_SECONDS", 20}, {&c.MailSeconds, "MAIL_SECONDS", 30}, {&c.CheckSeconds, "CHECK_SECONDS", 30 * 60},
 		{&c.RetrySeconds, "RETRY_SECONDS", 2 * 60}, {&c.FirstDays, "FIRST_DAYS", 14}, {&c.AdoptRetry, "ADOPT_RETRY_SECONDS", 3600},
-		{&c.Port, "PORT", 29330}} {
+		{&c.ChannelSeconds, "CHANNEL_SECONDS", 300}, {&c.Port, "PORT", 29330}} {
 		if *f.p, err = envInt(f.name, f.def); err != nil {
 			return nil, err
 		}

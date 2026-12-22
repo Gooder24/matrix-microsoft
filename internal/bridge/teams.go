@@ -100,6 +100,8 @@ var teamsSchema = `
     CREATE TABLE IF NOT EXISTS parts (event TEXT PRIMARY KEY, room TEXT NOT NULL, msg TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS reactions (room TEXT NOT NULL, msg TEXT NOT NULL, user TEXT NOT NULL,
         kind TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (room, msg, user, kind));
+    -- A channel's reply and the post it is under.
+    CREATE TABLE IF NOT EXISTS roots (room TEXT NOT NULL, msg TEXT NOT NULL, root TEXT NOT NULL, PRIMARY KEY (room, msg));
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 `
 
@@ -263,6 +265,9 @@ type Teams struct {
 	readAt    map[string]time.Time
 	readNext  time.Time
 
+	lookMu   sync.Mutex
+	lookedAt map[string]time.Time // account and channel -> when it was last read
+
 	historyMu sync.Mutex // the archive's history pages go to Graph one at a time, HISTORY_GAP apart
 	historyAt time.Time
 }
@@ -274,7 +279,7 @@ func newTeams(b *Bridge) (*Teams, error) {
 	}
 	return &Teams{b: b, db: db, wake: make(chan struct{}, 1), turn: map[string]int{}, sweep: map[string]int{},
 		readKick: make(chan struct{}, 1), receipts: map[string][]string{}, receiptAt: map[string]float64{},
-		dirty: map[string]bool{}, busy: map[string]bool{}, readAt: map[string]time.Time{}}, nil
+		dirty: map[string]bool{}, busy: map[string]bool{}, readAt: map[string]time.Time{}, lookedAt: map[string]time.Time{}}, nil
 }
 
 // ---------------------------------------------------------------- small helpers
@@ -297,10 +302,21 @@ func (t *Teams) kvSet(key, value string) error {
 }
 
 func (t *Teams) graph(account, method, url string, c call) (py.Obj, error) {
+	if t.b.ofChannels(url) {
+		v, _, _, err := t.channelGraph(account, method, url, c)
+		if err != nil {
+			return nil, err
+		}
+		return py.Dict(v), nil
+	}
 	return t.b.accounts.GraphObj("teams", account, method, url, c)
 }
 
 func (t *Teams) graphRaw(account, url string, timeout int) ([]byte, string, error) {
+	if t.b.ofChannels(url) {
+		_, data, kind, err := t.channelGraph(account, "GET", url, call{raw: true, timeout: timeout})
+		return data, kind, err
+	}
 	_, data, kind, err := t.b.accounts.Graph("teams", account, "GET", url, call{raw: true, timeout: timeout})
 	return data, kind, err
 }

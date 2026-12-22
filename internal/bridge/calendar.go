@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -23,7 +22,6 @@ import (
 const (
 	calendarMaxDays = 1800 // Graph's calendarView takes at most five years
 	calendarPages   = 12   // pages of 250 events read of one calendar
-	refusedFor      = 300  // seconds a refused permission is not asked for again
 	eventFields     = "id,subject,start,end,isAllDay,location,body,isReminderOn,reminderMinutesBeforeStart,onlineMeeting," +
 		"onlineMeetingUrl,isOnlineMeeting,webLink,organizer,isOrganizer,attendees,responseStatus,responseRequested," +
 		"seriesMasterId,type,isCancelled,showAs"
@@ -35,79 +33,6 @@ var (
 	utcZone   = map[string]string{"Prefer": `outlook.timezone="UTC", outlook.body-content-type="text"`}
 )
 
-type calendarAccess struct {
-	signin  float64
-	scopes  string
-	token   string
-	expires float64
-	refused *ApiError
-}
-
-type calendarTokens struct {
-	mu   sync.Mutex
-	held map[pk]calendarAccess
-}
-
-// calendarScopes are asked for in this order; the first Microsoft grants is used.
-func (b *Bridge) calendarScopes(tid string) [][]string {
-	own := []string{g + "Calendars.ReadWrite"}
-	if tid == consumers || !b.featureOn("shared") {
-		return [][]string{own}
-	}
-	return [][]string{append(append([]string{}, own...), g+"Calendars.ReadWrite.Shared"), own}
-}
-
-// calendarToken is an access token for a login's calendars, kept until it runs out; so is a refusal for a while, as
-// Weft asks every two minutes and a missing consent does not change that often.
-func (b *Bridge) calendarToken(product, key string) (string, error) {
-	p := pk{product, key}
-	signin := b.accounts.Signin(product, key)
-	tries := b.calendarScopes(b.accounts.TenantOf(product, key))
-	asked := strings.Join(tries[0], " ")
-	b.calendar.mu.Lock()
-	held, ok := b.calendar.held[p]
-	b.calendar.mu.Unlock()
-	if ok && held.signin == signin && held.scopes == asked && held.expires > now()+60 {
-		if held.refused != nil {
-			return "", held.refused
-		}
-		return held.token, nil
-	}
-	keep := func(c calendarAccess) {
-		c.signin, c.scopes = signin, asked
-		b.calendar.mu.Lock()
-		defer b.calendar.mu.Unlock()
-		if b.calendar.held == nil {
-			b.calendar.held = map[pk]calendarAccess{}
-		}
-		b.calendar.held[p] = c
-	}
-	for _, scopes := range tries {
-		ans, err := b.accounts.redeem(product, key, scopes)
-		if err == nil {
-			token := py.Str(ans.Get("access_token"))
-			keep(calendarAccess{token: token, expires: now() + float64(expiresIn(ans))})
-			return token, nil
-		}
-		var ae *ApiError
-		if !errors.As(err, &ae) || ae.Errcode != "SK.KARCHI.DENIED" {
-			return "", err
-		}
-	}
-	refused := b.calendarRefusal(product, key)
-	keep(calendarAccess{refused: refused, expires: now() + 60 + refusedFor})
-	return "", refused
-}
-
-func (b *Bridge) calendarRefusal(product, key string) *ApiError {
-	return apiErr(403, "SK.KARCHI.NEEDS_CONSENT", "Kalendár Weft ešte nesmie čítať. "+b.needsAdmin(b.accounts.TenantOf(product, key)))
-}
-
-func calendarOff() *ApiError {
-	return apiErr(403, "SK.KARCHI.FEATURE_OFF", "Kalendár a stretnutia máš vo Wefte vypnuté. Zapni ich v Nastavenia → "+
-		"Účty → Teams → Čo smie Weft.")
-}
-
 func calendarPath(id string) string { return "/me/calendars/" + q(id) }
 
 // calendars is GET …/calendar.
@@ -117,75 +42,22 @@ func (b *Bridge) calendars(args map[string]string) (py.Obj, error) {
 	if errFrom != nil || errTo != nil || !to.After(from) || to.Sub(from) > calendarMaxDays*24*time.Hour {
 		return nil, invalid("Rozsah dní píš v UTC, najviac päť rokov.")
 	}
-	if !b.featureOn("calendar") {
-		return nil, calendarOff()
+	if err := b.partOn("calendar"); err != nil {
+		return nil, err
 	}
-	type account struct {
-		product, key string
-	}
-	var accounts []account
-	seen := map[string]bool{}
-	for _, product := range []string{"teams", "outlook"} { // one mailbox signed in to both is one calendar
-		for _, key := range b.accounts.Usable(product) {
-			c := b.accounts.Get(product, key)
-			if c == nil {
-				continue
-			}
-			who := py.Str(c.Get("tid")) + "/" + py.Lower(py.Str(c.Get("oid")))
-			if !seen[who] {
-				seen[who] = true
-				accounts = append(accounts, account{product, key})
-			}
-		}
-	}
-	out := make([]any, len(accounts))
-	var wg sync.WaitGroup
-	for i, a := range accounts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c := b.accounts.Get(a.product, a.key)
-			email := py.Or(c.Get("email"))
-			entry := py.Obj{{K: "product", V: a.product}, {K: "login", V: a.key}, {K: "name", V: email}}
-			list, err := b.readCalendars(a.product, a.key, email, from, to)
-			if err != nil {
-				code, text := calendarFailure(err)
-				entry = append(entry, py.KV{K: "errcode", V: code}, py.KV{K: "error", V: text})
-				list = []any{}
-			}
-			out[i] = append(entry, py.KV{K: "calendars", V: list})
-		}()
-	}
-	wg.Wait()
-	return py.Obj{{K: "accounts", V: out}}, nil
-}
-
-// calendarFailure is why something could not be read or done, for Weft to show.
-func calendarFailure(err error) (string, string) {
-	var ae *ApiError
-	var ge *GraphError
-	var th *Throttled
-	switch {
-	case errors.As(err, &ae):
-		return ae.Errcode, ae.Message
-	case errors.As(err, &th):
-		return "M_LIMIT_EXCEEDED", "Microsoft teraz obmedzuje požiadavky."
-	case errors.As(err, &ge) && ge.Status == 404:
-		return "M_NOT_FOUND", "Microsoft to už nemá."
-	case errors.As(err, &ge):
-		return "SK.KARCHI.REFUSED", "Microsoft odmietol: " + py.Runes(ge.Message, 200)
-	}
-	return "SK.KARCHI.UNREACHABLE", unreachable
+	return b.eachMailbox("calendars", func(a account) ([]any, error) {
+		return b.readCalendars(a.product, a.key, a.email, from, to)
+	}), nil
 }
 
 func (b *Bridge) readCalendars(product, key, email string, from, to time.Time) ([]any, error) {
-	token, err := b.calendarToken(product, key)
+	token, err := b.scoped(product, key, "calendar")
 	if err != nil {
 		return nil, err
 	}
 	v, _, _, err := b.graphRaw(token, "GET", "/me/calendars?$top=50&$select=id,name,hexColor,canEdit,isDefaultCalendar,owner", nil, nil, nil, 20, false)
 	if err != nil {
-		return nil, b.calendarGraph(product, key, err)
+		return nil, b.partRefused(product, key, "calendar", err)
 	}
 	found := py.List(py.Get(v, "value"))
 	out := make([]any, len(found))
@@ -204,7 +76,7 @@ func (b *Bridge) readCalendars(product, key, email string, from, to time.Time) (
 				{K: "owner", V: py.Get(cal.Get("owner"), "name")}, {K: "mine", V: owner == "" || strings.EqualFold(owner, email)}}
 			events, err := b.readEvents(token, py.Str(cal.Get("id")), from, to)
 			if err != nil {
-				_, text := calendarFailure(err)
+				_, text := graphFailure(err)
 				entry = append(entry, py.KV{K: "error", V: text})
 			}
 			out[i] = append(entry, py.KV{K: "events", V: events})
@@ -276,22 +148,6 @@ func calendarEvent(e py.Obj) py.Obj {
 		{K: "cancelled", V: e.Get("isCancelled") == true}, {K: "showAs", V: py.Or(e.Get("showAs"))}}
 }
 
-// calendarGraph: Graph's own refusal of the permission reads like the sign-in's.
-func (b *Bridge) calendarGraph(product, key string, err error) error {
-	var ge *GraphError
-	if errors.As(err, &ge) {
-		if ge.Status == 401 {
-			b.calendar.mu.Lock()
-			delete(b.calendar.held, pk{product, key})
-			b.calendar.mu.Unlock()
-		}
-		if ge.Status == 401 || ge.Status == 403 && ge.Code != "ErrorAccessDenied" {
-			return b.calendarRefusal(product, key)
-		}
-	}
-	return err
-}
-
 // eventBody is what a new or changed event says to Graph: only the fields Weft sent. Times are local with their zone,
 // so a series keeps its hour when the clocks change.
 func eventBody(e py.Obj, isNew bool) (py.Obj, error) {
@@ -345,8 +201,8 @@ func (b *Bridge) calendarOp(body py.Obj) (py.Obj, error) {
 	if products[product] == nil || calendar == "" || op != "create" && id == "" {
 		return nil, invalid("Chýba kalendár alebo udalosť.")
 	}
-	if !b.featureOn("calendar") {
-		return nil, calendarOff()
+	if err := b.partOn("calendar"); err != nil {
+		return nil, err
 	}
 	if b.accounts.Get(product, key) == nil {
 		return nil, noLogin()
@@ -440,27 +296,5 @@ func invited(people, old []any) []any {
 }
 
 func (b *Bridge) calendarCall(product, key, method, url string, body any) (py.Obj, error) {
-	token, err := b.calendarToken(product, key)
-	if err != nil {
-		return nil, err
-	}
-	v, _, _, err := b.graphRaw(token, method, url, body, nil, utcZone, 30, false)
-	if err == nil {
-		return py.Dict(v), nil
-	}
-	code, text := calendarFailure(b.calendarGraph(product, key, err))
-	status := 502
-	switch code {
-	case "SK.KARCHI.NEEDS_CONSENT":
-		status = 403
-	case "M_NOT_FOUND":
-		status, text = 404, "Udalosť medzitým zmizla."
-	case "SK.KARCHI.REFUSED":
-		status = 400
-	case "M_LIMIT_EXCEEDED":
-		status, text = 429, "Microsoft teraz neprijíma, skús to o chvíľu."
-	case "SK.KARCHI.UNREACHABLE":
-		status = 504
-	}
-	return nil, apiErr(status, code, text)
+	return b.partCall(product, key, "calendar", "Udalosť medzitým zmizla.", method, url, body, utcZone)
 }

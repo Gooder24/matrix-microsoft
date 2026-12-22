@@ -29,10 +29,19 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
   and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.
   Older history pages through `GET /history` for Weft's archive.
+* **Channels of teams**, only those turned on (`GET`/`POST …/channels`): a room each, a post as a message and its replies
+  as answers to it. An answer goes under its post, any other message is a new post; files go to the channel's folder.
+  Read every 5 minutes (`CHANNEL_SECONDS`) and when Weft opens one (`{"op": "look"}`). Weft's consent lets it neither
+  change nor delete what was written there.
 * **Calendar** (Outlook and Teams share it): `GET …/calendar?from=&to=` reads every calendar of each account live, also
   those shared with it, a series as its occurrences; `POST …/calendar` creates, changes and deletes events and answers
   invitations. Nothing is stored. It needs `Calendars.ReadWrite` (and `.Shared` for the shared ones); without consent the
-  account says so with the admin's link and is read by itself once it has it.
+  account says so with the admin's link and is read by itself once it has it. `POST …/schedule` says when other people
+  are busy (times only), `GET /busy` (the archive's token) when the user is, for Weft's booking links.
+* **People, tasks, status:** `GET …/people?q=` finds an address in contacts, people the user writes with and the
+  directory; `GET`/`POST …/tasks` reads and changes Microsoft To Do; `GET …/presence?ids=` tells who is available, and
+  `POST …/presence` sets the user's own status (with a session of Weft's own for 4 hours, as Teams shows a chosen
+  status only while one exists).
 
 ## Behaving like Python
 

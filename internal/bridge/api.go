@@ -25,6 +25,10 @@ import (
 //	                                                outlook/…/unsubscribe/headers {"id": archive id}: its sender's
 //	                                                List-Unsubscribe(-Post), read only, and the login to send from
 //	                                                …/calendar: Outlook and Teams' calendar, read and changed (calendar.go)
+//	                                                …/schedule, …/people (planning.go), …/tasks (tasks.go), …/presence
+//	                                                (presence.go), …/channels (channels.go)
+//	GET  /busy?from=&to=                            when Karchi's own calendars are taken, for the booking links (the
+//	                                                archive's bridge token; planning.go)
 
 var provision = py.MustCompile(`^/(outlook|teams)/_matrix/provision/v3(/.*)?$`, "")
 
@@ -100,7 +104,11 @@ func (b *Bridge) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path == "/history" && method == http.MethodGet {
-		b.history(w, r, query)
+		b.local(w, r, query, b.teams.history)
+		return
+	}
+	if path == "/busy" && method == http.MethodGet {
+		b.local(w, r, query, b.busy)
 		return
 	}
 	m := provision.Match(path)
@@ -226,8 +234,8 @@ func (b *Bridge) appservice(w http.ResponseWriter, r *http.Request, path string)
 	b.reply(w, 200, py.Obj{})
 }
 
-// history pages older Teams messages for the archive only (its bridge token).
-func (b *Bridge) history(w http.ResponseWriter, r *http.Request, query string) {
+// local answers Weft's own services only (the archive's bridge token): older Teams messages, and when Karchi is busy.
+func (b *Bridge) local(w http.ResponseWriter, r *http.Request, query string, ask func(map[string]string) (py.Obj, error)) {
 	token := ""
 	if raw, err := os.ReadFile(b.cfg.ArchiveTokenFile); err == nil {
 		token = py.Strip(string(raw))
@@ -237,7 +245,7 @@ func (b *Bridge) history(w http.ResponseWriter, r *http.Request, query string) {
 		b.reply(w, 401, errBody("M_FORBIDDEN", ""))
 		return
 	}
-	out, err := b.teams.history(py.ParseQS(query))
+	out, err := ask(py.ParseQS(query))
 	if err == nil {
 		b.reply(w, 200, out)
 		return
@@ -252,15 +260,15 @@ func (b *Bridge) history(w http.ResponseWriter, r *http.Request, query string) {
 	case errors.As(err, &ae):
 		b.reply(w, ae.Status, errBody(ae.Errcode, ae.Message))
 	case errors.As(err, &ge):
-		b.log("teams: history", ge.Status, ge.Code)
+		b.log("local:", ge.Status, ge.Code)
 		b.reply(w, 502, errBody("SK.KARCHI.REFUSED", fmt.Sprintf("Microsoft refused (%d %s)", ge.Status, ge.Code)))
 	case errors.As(err, &th):
 		b.reply(w, 429, errBody("M_LIMIT_EXCEEDED", "Microsoft is throttling"))
 	case errors.As(err, &me):
-		b.log("teams: history matrix", me)
+		b.log("local: matrix", me)
 		b.reply(w, 502, errBody("SK.KARCHI.UNREACHABLE", ""))
 	default:
-		b.log("teams: history failed:", kindOf(err))
+		b.log("local: failed:", kindOf(err))
 		b.reply(w, 500, errBody("M_UNKNOWN", ""))
 	}
 }
@@ -348,6 +356,22 @@ func (b *Bridge) route(product, method string, parts []string, body py.Obj, args
 		return b.calendars(args)
 	case post && is(parts, "calendar"):
 		return b.calendarOp(body)
+	case post && is(parts, "schedule"):
+		return b.schedule(body)
+	case get && is(parts, "people"):
+		return b.people(args)
+	case get && is(parts, "tasks"):
+		return b.tasks()
+	case post && is(parts, "tasks"):
+		return b.taskOp(body)
+	case get && is(parts, "presence") && teams:
+		return b.teams.presence(args)
+	case post && is(parts, "presence") && teams:
+		return b.teams.setPresence(body)
+	case get && is(parts, "channels") && teams:
+		return b.teams.channels()
+	case post && is(parts, "channels") && teams:
+		return b.teams.channelOp(body)
 	case post && is(parts, "meeting", "*") && teams:
 		account, err := b.teams.loginFor(parts[1])
 		if err != nil {

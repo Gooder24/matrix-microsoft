@@ -194,6 +194,15 @@ func fromUser(msg py.Obj, def py.Obj) py.Obj {
 	return py.Dict(u)
 }
 
+// author is who wrote a message; what an app posted (a connector, a workflow) is the app's.
+func author(msg py.Obj) py.Obj {
+	name := py.Or(py.Get(msg.Get("from"), "application", "displayName"))
+	if name == "" {
+		name = "Teams"
+	}
+	return fromUser(msg, py.Obj{{K: "displayName", V: name}})
+}
+
 func (t *Teams) send(room, kind, txn string, content py.Obj, user string, ts int64) (string, error) {
 	answer, err := t.b.matrix("PUT", "/rooms/"+q(room)+"/send/"+kind+"/"+txn, content, user, [2]string{"ts", strconv.FormatInt(ts, 10)})
 	if err != nil {
@@ -205,7 +214,7 @@ func (t *Teams) send(room, kind, txn string, content py.Obj, user string, ts int
 // post writes a new Teams message as events (text, then files); its first event. seen: history Karchi already read in
 // Teams.
 func (t *Teams) post(account, room string, msg py.Obj, seen bool) (string, error) {
-	sender, err := t.ghost(account, fromUser(msg, py.Obj{{K: "displayName", V: "Teams"}}))
+	sender, err := t.ghost(account, author(msg))
 	if err != nil {
 		return "", err
 	}
@@ -237,6 +246,11 @@ func (t *Teams) post(account, room string, msg py.Obj, seen bool) (string, error
 			t.mu.Unlock()
 			reply = ev
 		}
+	}
+	if root := py.Or(msg.Get("replyToId")); reply == "" && root != "" { // a channel's reply
+		t.mu.Lock()
+		_ = t.db.QueryRow("SELECT event FROM messages WHERE room = ? AND msg = ?", room, root).Scan(&reply)
+		t.mu.Unlock()
 	}
 	files, err := t.filesOf(account, msg)
 	if err != nil {
@@ -379,7 +393,8 @@ func (t *Teams) receipt(edu py.Obj) {
 	if py.Str(edu.Get("type")) != "m.receipt" || edu.Get("type") == nil || !ok {
 		return
 	}
-	if _, _, known := t.chatOfRoom(room); !known {
+	_, chat, known := t.chatOfRoom(room)
+	if _, _, channel := channelOf(chat); !known || channel { // Graph has no „read“ of a channel
 		return
 	}
 	for _, kv := range content {
@@ -763,7 +778,10 @@ func (t *Teams) apply(account, room string, msg py.Obj, settleBefore int64) (str
 		if err != nil {
 			return "", err
 		}
-		sender, err := t.ghost(account, fromUser(msg, py.Obj{}))
+		if py.Truthy(msg.Get("subject")) {
+			text, rich = py.Strip(py.Str(msg.Get("subject"))+"\n"+text), nil
+		}
+		sender, err := t.ghost(account, author(msg))
 		if err != nil {
 			return "", err
 		}
@@ -1139,7 +1157,7 @@ func (t *Teams) poll(account string) error {
 		args []any
 		into *[]string
 	}{{"SELECT chat FROM chats WHERE account = ? AND preview > ? ORDER BY preview DESC LIMIT 12", []any{account, nowMS() - 3*86400_000}, &recent},
-		{"SELECT chat FROM chats WHERE account = ? ORDER BY chat", []any{account}, &every}} {
+		{"SELECT chat FROM chats WHERE account = ? AND kind NOT LIKE 'channel%' ORDER BY chat", []any{account}, &every}} {
 		rows, err := t.db.Query(q.sql, q.args...)
 		if err != nil {
 			continue
@@ -1229,7 +1247,12 @@ func (t *Teams) history(args map[string]string) (py.Obj, error) {
 		return nil, apiErr(503, "SK.KARCHI.SIGNED_OUT", "Teams is signed out")
 	}
 	var url string
-	if cursor := args["cursor"]; cursor != "" {
+	_, _, channel := channelOf(chat)
+	if channel {
+		if url, err = t.channelHistoryURL(chat, args["cursor"]); err != nil {
+			return nil, err
+		}
+	} else if cursor := args["cursor"]; cursor != "" {
 		graphPath := urlPath(t.b.cfg.Graph)
 		if !strings.HasPrefix(cursor, t.b.cfg.Graph+"/") || py.Unquote(urlPath(cursor)) != graphPath+"/chats/"+chat+"/messages" {
 			return nil, apiErr(400, "M_INVALID_PARAM", "cursor is not this chat's page")
@@ -1272,7 +1295,17 @@ func (t *Teams) history(args map[string]string) (py.Obj, error) {
 		o  py.Obj
 	}
 	var out []entry
-	for _, raw := range py.List(page.Get("value")) {
+	found := py.List(page.Get("value"))
+	if channel {
+		found = nil
+		messages, _ := channelMessages(page)
+		for _, m := range messages {
+			if !t.msgKnown(room, py.Or(m.Get("id"))) { // posts come by their last activity, so what the room has is in between
+				found = append(found, m)
+			}
+		}
+	}
+	for _, raw := range found {
 		msg, ok := raw.(py.Obj)
 		if !ok || !py.Truthy(msg.Get("id")) || py.Truthy(msg.Get("deletedDateTime")) {
 			continue
@@ -1284,7 +1317,7 @@ func (t *Teams) history(args map[string]string) (py.Obj, error) {
 		if who, body, ended := callEnded(msg); kind == "systemEventMessage" && ended {
 			user, parts = who, []any{py.Obj{{K: "kind", V: "m.text"}, {K: "body", V: body}}}
 		} else if kind == "message" {
-			user = fromUser(msg, py.Obj{{K: "displayName", V: "Teams"}})
+			user = author(msg)
 			if parts, err = t.historyParts(account, msg); err != nil {
 				return nil, err
 			}
