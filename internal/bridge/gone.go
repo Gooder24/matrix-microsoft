@@ -56,7 +56,8 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB) error {
 	}
 	for hash := range now {
 		id := prefix + hash
-		if _, err := tx.Exec("INSERT OR IGNORE INTO mail_gone SELECT ?, ? WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)", id, stamp, id); err == nil {
+		_, err := tx.Exec("INSERT OR IGNORE INTO mail_gone SELECT ?, ? WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)", id, stamp, id)
+		if err == nil {
 			_, err = tx.Exec("INSERT INTO outlook_gone SELECT ?, 0 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?) "+
 				"ON CONFLICT(id) DO UPDATE SET purged = 0", id, id)
 		}
@@ -105,7 +106,8 @@ func (b *Bridge) sweepGone(key string, creds py.Obj, db *sql.DB) error {
 			return err
 		}
 		if id != "" { // findMail reads every folder, and it is in none of the gone ones now: back in the mailbox
-			if _, err := db.Exec("DELETE FROM mail_gone WHERE id = ?", l.id); err == nil {
+			_, err := db.Exec("DELETE FROM mail_gone WHERE id = ?", l.id)
+			if err == nil {
 				_, err = db.Exec("DELETE FROM outlook_gone WHERE id = ?", l.id)
 			}
 			if err != nil {
