@@ -1217,6 +1217,7 @@ func (t *Teams) poll(account string) error {
 			t.b.log("teams: chat sync", kindOf(err), status, code)
 		}
 	}
+	t.readThere(account, chats)
 	if first {
 		if err := t.kvSet("since:"+account, strconv.FormatInt(since, 10)); err != nil {
 			return err

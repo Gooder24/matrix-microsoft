@@ -28,6 +28,8 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
 * **Teams:** one-to-one, group and meeting chats as rooms of the appservice (ghosts `@teams_<Entra id>`, polled every
   20 s): text, mentions, photos, files, replies, edits, deletions and reactions both ways, ended calls as call rows,
   and the user's reading as Teams' „seen“, but only once they reached the newest message of someone else that Teams has.
+  What they read in Teams itself becomes their receipt in the room, up to that message (`teams_seen.go`): the chat list of
+  each poll says it (`viewpoint`), so nothing more is asked of Microsoft.
   Older history pages through `GET /history` for Weft's archive.
 * **Channels of teams**, only those turned on (`GET`/`POST …/channels`): a room each, a post as a message and its replies
   as answers to it. An answer goes under its post, any other message is a new post; files go to the channel's folder.
