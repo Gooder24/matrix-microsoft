@@ -424,20 +424,11 @@ func (b *Bridge) importBatch(key string, creds py.Obj, db *sql.DB) (bool, error)
 		var stamps []int64
 		for _, msg := range items {
 			var names []string
+			var files []mailFile
 			if py.Truthy(msg.Get("hasAttachments")) {
-				found, err := graph("/me/messages/" + q(py.Str(msg.Get("id"))) + "/attachments?$select=name,isInline")
+				var err error
 				var ge *GraphError
-				switch {
-				case err == nil:
-					names = []string{}
-					for _, a := range py.List(found.Get("value")) {
-						a := py.Dict(a)
-						if py.Truthy(a.Get("name")) && !py.Truthy(a.Get("isInline")) {
-							names = append(names, py.Str(a.Get("name")))
-						}
-					}
-				case errors.As(err, &ge):
-				default:
+				if names, files, err = b.mailFiles(key, py.Str(msg.Get("id"))); err != nil && !errors.As(err, &ge) {
 					return 0, nil, err
 				}
 			}
@@ -451,6 +442,9 @@ func (b *Bridge) importBatch(key string, creds py.Obj, db *sql.DB) (bool, error)
 				if res, err = tx.Exec("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?,?)", r.id, r.chat, r.ts, r.sender, r.me, r.body); err == nil {
 					n, _ := res.RowsAffected()
 					fresh += n
+					if n > 0 {
+						err = keepFiles(tx, key, py.Str(msg.Get("id")), r.id, files)
+					}
 				}
 			}
 			if err != nil {
@@ -552,6 +546,10 @@ func (b *Bridge) openArchive() (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS outlook_import (account TEXT PRIMARY KEY, oldest INTEGER, newest INTEGER, done INTEGER NOT NULL DEFAULT 0);" +
+		"CREATE TABLE IF NOT EXISTS outlook_files (account TEXT PRIMARY KEY, next TEXT NOT NULL, done INTEGER NOT NULL);" +
+		// the archive's own table (weft server/archive/db.ts)
+		"CREATE TABLE IF NOT EXISTS message_media (message TEXT NOT NULL, position INTEGER NOT NULL, path TEXT, kind TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER, " +
+		"original_uri TEXT NOT NULL, w INTEGER, h INTEGER, duration INTEGER, thumb TEXT, PRIMARY KEY (message, position));" +
 		"CREATE TABLE IF NOT EXISTS mail_gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL);" +
 		"CREATE TABLE IF NOT EXISTS outlook_gone (id TEXT PRIMARY KEY, purged INTEGER NOT NULL DEFAULT 0);" +
 		// what the first sweeps marked before outlook_gone kept it
@@ -585,6 +583,10 @@ func (b *Bridge) mailLoop() {
 				}
 				more, err := b.importBatch(key, creds, db)
 				pending = more || pending
+				if err == nil && !more {
+					more, err = b.backfillFiles(key, creds, db)
+					pending = more || pending
+				}
 				if err == nil && time.Since(swept[key]) >= goneEvery {
 					swept[key] = time.Now() // a failed sweep waits like a done one
 					err = b.sweepGone(key, creds, db)

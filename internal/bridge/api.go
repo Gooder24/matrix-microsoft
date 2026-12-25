@@ -29,6 +29,7 @@ import (
 //	                                                …/calendar: Outlook and Teams' calendar, read and changed (calendar.go)
 //	                                                …/schedule, …/people (planning.go), …/tasks (tasks.go), …/presence
 //	                                                (presence.go), …/channels (channels.go)
+//	GET  /attachment?uri=                           one file of an Outlook mail for the archive (its bridge token; files.go)
 //	GET  /busy?from=&to=                            when Karchi's own calendars are taken, for the booking links (the
 //	                                                archive's bridge token; planning.go)
 
@@ -107,6 +108,10 @@ func (b *Bridge) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/history" && method == http.MethodGet {
 		b.local(w, r, query, b.teams.history)
+		return
+	}
+	if path == "/attachment" && method == http.MethodGet {
+		b.local(w, r, query, func(args map[string]string) (py.Obj, error) { return nil, b.attachment(w, args) })
 		return
 	}
 	if path == "/busy" && method == http.MethodGet {
@@ -249,7 +254,9 @@ func (b *Bridge) local(w http.ResponseWriter, r *http.Request, query string, ask
 	}
 	out, err := ask(py.ParseQS(query))
 	if err == nil {
-		b.reply(w, 200, out)
+		if out != nil { // nil: ask answered by itself (a file)
+			b.reply(w, 200, out)
+		}
 		return
 	}
 	var (

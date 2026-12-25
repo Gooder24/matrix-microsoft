@@ -35,6 +35,9 @@ appservice's registration), `DOUBLEPUPPET`, `ARCHIVE_DB`, `ARCHIVE_FETCH_TOKEN_F
   as answers to it. An answer goes under its post, any other message is a new post; files go to the channel's folder.
   Read every 5 minutes (`CHANNEL_SECONDS`) and when Weft opens one (`{"op": "look"}`). Weft's consent lets it neither
   change nor delete what was written there.
+* **A mail's files:** the archive gets where each one is, not the file (`message_media` with `outlook-attachment/…`);
+  `GET /attachment?uri=` (the archive's token) gives one when it is opened. Mail imported before that gets them once, a
+  page a pass.
 * **Calendar** (Outlook and Teams share it): `GET …/calendar?from=&to=` reads every calendar of each account live, also
   those shared with it, a series as its occurrences; `POST …/calendar` creates, changes and deletes events and answers
   invitations. Nothing is stored. It needs `Calendars.ReadWrite` (and `.Shared` for the shared ones); without consent the
